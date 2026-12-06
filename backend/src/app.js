@@ -95,15 +95,14 @@ function buildCorsOptions() {
     ...(process.env.CORS_ORIGIN
       ? process.env.CORS_ORIGIN.split(',').map((s) => s.trim())
       : []),
-  ]
+]
     .filter(Boolean)
 
   return {
     origin(origin, callback) {
-if (!origin) {
-    // Allow requests without Origin header for health checks, server-to-server communication, and direct API access
-    return callback(null, true)
-  }
+      if (!origin) {
+        return callback(null, true)
+      }
 
       if (allowedOrigins.includes(origin)) {
         return callback(null, true)
