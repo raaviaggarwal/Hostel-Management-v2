@@ -62,13 +62,7 @@ describe('CORS Configuration', () => {
     expect(res.status).toBe(403)
   })
 
-  it('rejects health check with no Origin header in production', async () => {
-    const res = await request(app)
-      .get('/health')
 
-    expect(res.status).toBe(403)
-    expect(res.body.message).toContain('Origin header required')
-  })
 
   it('includes credentials in allowed headers', async () => {
     const res = await request(app)

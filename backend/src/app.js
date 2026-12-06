@@ -100,12 +100,10 @@ function buildCorsOptions() {
 
   return {
     origin(origin, callback) {
-      if (!origin) {
-        if (isDevelopment) {
-          return callback(null, true)
-        }
-        return callback(new Error('Origin header required'), false)
-      }
+if (!origin) {
+    // Allow requests without Origin header for health checks, server-to-server communication, and direct API access
+    return callback(null, true)
+  }
 
       if (allowedOrigins.includes(origin)) {
         return callback(null, true)

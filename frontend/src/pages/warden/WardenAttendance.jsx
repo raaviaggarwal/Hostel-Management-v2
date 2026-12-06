@@ -1,11 +1,11 @@
-import { useMemo, useState } from 'react'
-import { Alert, App as AntApp, Button, Card, DatePicker, Radio, Select, Space, Tag, Typography } from 'antd'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Alert, App as AntApp, Button, Card, DatePicker, Modal, Radio, Select, Space, Tag, Typography } from 'antd'
 import { SaveOutlined, SyncOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { apiFetch, resourceApi } from '../../api/client'
-import { useResource } from '../../hooks/useResource'
 import { useAuth } from '../../context/auth'
 import { useTableFilter } from '../../hooks/useTableFilter'
+import { useResource } from '../../hooks/useResource'
 import PageHeader from '../../components/PageHeader'
 import DataTable from '../../components/DataTable'
 import TableSearchBar from '../../components/TableSearchBar'
@@ -18,6 +18,14 @@ export default function WardenAttendance() {
   const [date, setDate] = useState(dayjs())
   const [blockId, setBlockId] = useState(undefined)
   const [saving, setSaving] = useState(false)
+  const [records, setRecords] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+  const [localEdits, setLocalEdits] = useState({})
+  const [refreshConfirmOpen, setRefreshConfirmOpen] = useState(false)
+
+  const requestCounter = useRef(0)
+  const abortControllerRef = useRef(null)
 
   const dateStr = date.format('YYYY-MM-DD')
 
@@ -26,37 +34,130 @@ export default function WardenAttendance() {
     [blocks, user]
   )
 
-  const loadAttendance = () => {
-    const params = new URLSearchParams({ date: dateStr })
-    if (blockId) params.set('blockId', blockId)
-    return resourceApi.get(`/warden/attendance/register?${params.toString()}`)
-  }
+  const attendancePath = `/warden/attendance/register?date=${dateStr}${blockId ? `&blockId=${blockId}` : ''}`
 
-  const { data: records = [], loading, reload, error } = useResource(loadAttendance, {
-    refreshIntervalMs: 5000,
-    refreshOnFocus: true,
-  })
+  const fetchAttendance = useCallback(async () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+    }
+    const controller = new AbortController()
+    abortControllerRef.current = controller
 
-  const { query, setQuery, filtered } = useTableFilter(records, ['regNo', 'name'])
+    const currentRequestId = ++requestCounter.current
+    setLoading(true)
+    setError(null)
 
-  const setStatus = (studentId, status) => {
-    setRecords((prev) => prev.map((r) => (r.studentId === studentId ? { ...r, status } : r)))
-  }
+    try {
+      const result = await resourceApi.get(attendancePath, { signal: controller.signal })
+      if (controller.signal.aborted) return
+      if (currentRequestId !== requestCounter.current) return
+
+      setRecords(result.records || [])
+    } catch (err) {
+      if (controller.signal.aborted) return
+      if (currentRequestId !== requestCounter.current) return
+      if (err.name === 'AbortError') return
+      setError(err)
+    } finally {
+      if (currentRequestId === requestCounter.current && !controller.signal.aborted) {
+        setLoading(false)
+      }
+    }
+  }, [attendancePath])
+
+  useEffect(() => {
+    let active = true
+    let intervalId = null
+
+    const refreshIfVisible = () => {
+      if (document.visibilityState === 'visible' && active) {
+        void fetchAttendance()
+      }
+    }
+
+    void fetchAttendance()
+    intervalId = window.setInterval(refreshIfVisible, 5000)
+    window.addEventListener('focus', refreshIfVisible)
+    document.addEventListener('visibilitychange', refreshIfVisible)
+
+    return () => {
+      active = false
+      if (intervalId) window.clearInterval(intervalId)
+      window.removeEventListener('focus', refreshIfVisible)
+      document.removeEventListener('visibilitychange', refreshIfVisible)
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort()
+      }
+    }
+  }, [fetchAttendance])
+
+  const handleDateChange = useCallback((d) => {
+    if (d) {
+      if (Object.keys(localEdits).length > 0) {
+        setLocalEdits({})
+      }
+      setDate(d)
+    }
+  }, [localEdits])
+
+  const handleBlockChange = useCallback((bId) => {
+    if (Object.keys(localEdits).length > 0) {
+      setLocalEdits({})
+    }
+    setBlockId(bId)
+  }, [localEdits])
+
+  const reload = useCallback(() => {
+    if (Object.keys(localEdits).length > 0) {
+      setRefreshConfirmOpen(true)
+    } else {
+      void fetchAttendance()
+    }
+  }, [fetchAttendance, localEdits])
+
+  const confirmRefresh = useCallback(() => {
+    setRefreshConfirmOpen(false)
+    setLocalEdits({})
+    void fetchAttendance()
+  }, [fetchAttendance])
+
+  const cancelRefresh = useCallback(() => {
+    setRefreshConfirmOpen(false)
+  }, [])
+
+  const mergedRecords = useMemo(
+    () => records.map((r) => ({
+      ...r,
+      status: localEdits[r.studentId] ?? r.status,
+    })),
+    [records, localEdits]
+  )
+
+  const { query, setQuery, filtered } = useTableFilter(mergedRecords, ['regNo', 'name'])
+
+  const setStatus = useCallback((studentId, status) => {
+    setLocalEdits((prev) => ({ ...prev, [studentId]: status }))
+  }, [])
 
   const save = async () => {
+    const snapshotDate = dateStr
+    const snapshotRecords = mergedRecords
+
     setSaving(true)
     try {
+      const payloadRecords = snapshotRecords.map((r) => ({
+        studentId: r.studentId,
+        status: r.status,
+      }))
       await apiFetch('/warden/attendance/register', {
         method: 'PUT',
-        body: JSON.stringify({
-          date: dateStr,
-          records: records.map(({ studentId, status }) => ({ studentId, status })),
-        }),
+        body: JSON.stringify({ date: snapshotDate, records: payloadRecords }),
       })
       message.success('Attendance saved')
-      reload()
-    } catch (error) {
-      message.error(error.message)
+      setLocalEdits({})
+      void fetchAttendance()
+    } catch (err) {
+      message.error(err.message)
     } finally {
       setSaving(false)
     }
@@ -64,11 +165,11 @@ export default function WardenAttendance() {
 
   const counts = useMemo(
     () => ({
-      present: records.filter((r) => r.status === 'present').length,
-      absent: records.filter((r) => r.status === 'absent').length,
-      leave: records.filter((r) => r.status === 'leave').length,
+      present: mergedRecords.filter((r) => r.status === 'present').length,
+      absent: mergedRecords.filter((r) => r.status === 'absent').length,
+      leave: mergedRecords.filter((r) => r.status === 'leave').length,
     }),
-    [records]
+    [mergedRecords]
   )
 
   const columns = [
@@ -132,13 +233,13 @@ export default function WardenAttendance() {
 
       <Card style={{ marginBottom: 16 }}>
         <Space wrap>
-          <DatePicker value={date} onChange={(d) => d && setDate(d)} allowClear={false} />
+          <DatePicker value={date} onChange={handleDateChange} allowClear={false} />
           <Select
             placeholder="All blocks"
             allowClear
             style={{ width: 200 }}
             value={blockId}
-            onChange={setBlockId}
+            onChange={handleBlockChange}
             options={hostelBlocks.map((b) => ({ label: b.name, value: b.id }))}
           />
           <Typography.Text type="secondary">
@@ -159,6 +260,17 @@ export default function WardenAttendance() {
           pagination={false}
         />
       </Card>
+
+      <Modal
+        open={refreshConfirmOpen}
+        onOk={confirmRefresh}
+        onCancel={cancelRefresh}
+        title="Discard unsaved changes?"
+        content="You have unsaved attendance edits. Refreshing will discard them. Are you sure?"
+        okText="Discard and refresh"
+        cancelText="Keep editing"
+        okDanger
+      />
     </>
   )
 }
